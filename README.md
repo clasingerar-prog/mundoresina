@@ -1,0 +1,2 @@
+# mundoresina
+Artículos varios
