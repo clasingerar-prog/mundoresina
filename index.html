@@ -265,12 +265,15 @@
       align-items: center;
       justify-content: center;
       margin-bottom: 0.65rem;
+      touch-action: pan-y;
     }
     @media (min-width: 640px) { .lightbox-img-box { height: 350px; } }
     .lightbox-img-box img {
       width: 100%;
       height: 100%;
       object-fit: contain;
+      user-select: none;
+      -webkit-user-drag: none;
     }
     .nav-photo-btn {
       position: absolute;
@@ -396,7 +399,7 @@
         <h2 id="zoomTitle" style="font-size:1.15rem;">Producto</h2>
         <button class="close-btn" id="closeImageBtn">&times;</button>
       </div>
-      <div class="lightbox-img-box">
+      <div class="lightbox-img-box" id="lightboxImgBox">
         <button type="button" class="nav-photo-btn nav-prev" id="prevPhotoBtn" title="Foto anterior">&lsaquo;</button>
         <img id="zoomImg" src="" alt="" />
         <button type="button" class="nav-photo-btn nav-next" id="nextPhotoBtn" title="Siguiente foto">&rsaquo;</button>
@@ -429,17 +432,17 @@
         <div class="alias-box">
           <div style="font-size:0.85rem; color:var(--muted);">Transferí el total al siguiente Alias:</div>
           <div class="alias-text" id="aliasDisplay">mundo.resina.mp</div>
-          <div style="font-size:0.8rem; color:var(--muted); margin-bottom:0.5rem;" id="titularDisplay">Titular: Nombre de tu hija</div>
+          <div style="font-size:0.8rem; color:var(--muted); margin-bottom:0.5rem;" id="titularDisplay">Titular: Mundo Resina</div>
           <button type="button" class="btn-copy" id="copyAliasBtn">📋 Copiar Alias</button>
         </div>
 
         <div class="input-group">
           <label>Tu Nombre y Apellido *</label>
-          <input type="text" id="buyerName" placeholder="Ej: Sofía Gómez" required />
+          <input type="text" id="buyerName" placeholder="Ej: Sofía Gómez" maxlength="80" required />
         </div>
         <div class="input-group">
           <label>Curso / Grado o Nota (opcional)</label>
-          <input type="text" id="buyerNote" placeholder="Ej: 3° B - Turno mañana" />
+          <input type="text" id="buyerNote" placeholder="Ej: 3° B - Turno mañana" maxlength="80" />
         </div>
 
         <button type="button" class="btn-whatsapp" id="sendOrderBtn">
@@ -457,11 +460,13 @@
     // CONFIGURACIÓN DE LA TIENDA (EDITAR AQUÍ)
     // ==========================================
     const CONFIG = {
-      SHEET_CSV_URL: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLHPLAlE3roqmp25xNtn65wQvz_zFk0mbsN6ri9LYHZ1D3vcU40480IMJbvbzsNWxh5ip4kJ2h5z7y/pub?gid=0&single=true&output=csv" ,
+      SHEET_CSV_URL: "PEGAR_AQUI_TU_LINK_CSV_DE_GOOGLE_SHEETS",
       ALIAS_TRANSFERENCIA: "mundo.resina.mp",
       TITULAR_CUENTA: "Titular: Mundo Resina",
-      WHATSAPP_NUMERO: "5492625000000"
+      WHATSAPP_NUMERO: "5492625000000" // Usar número supervisado/secundario del proyecto
     };
+
+    const FALLBACK_IMG = "https://via.placeholder.com/400?text=Mundo+Resina";
 
     const DEMO_PRODUCTS = [
       {
@@ -515,37 +520,81 @@
     let selectedCategory = "Todos";
     let searchQuery = "";
     let selectedDoses = {};
-    let cart = JSON.parse(localStorage.getItem("mundo_resina_cart")) || [];
+    let cart = loadSavedCart();
     let activeZoomProduct = null;
     let activePhotoIndex = 0;
     let zoomQty = 1;
 
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function escapeJsAttr(str) {
+      return String(str ?? "")
+        .replace(/\\/g, "\\\\")
+        .replace(/'/g, "\\'")
+        .replace(/"/g, "&quot;");
+    }
+
+    function sanitizeImageUrl(rawPath) {
+      const clean = String(rawPath ?? "").trim();
+      if (!clean) return "";
+      if (/^https?:\/\//i.test(clean)) return clean;
+      if (/^[a-zA-Z0-9._-]+\.(webp|jpg|jpeg|png|gif)$/i.test(clean)) {
+        return "img/" + clean;
+      }
+      if (/^img\/[a-zA-Z0-9._-]+\.(webp|jpg|jpeg|png|gif)$/i.test(clean)) {
+        return clean;
+      }
+      return "";
+    }
+
+    function sanitizePhone(rawPhone) {
+      return String(rawPhone ?? "").replace(/\D/g, "");
+    }
+
+    function loadSavedCart() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem("mundo_resina_cart"));
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+          .filter(item => item && item.id && item.nombre && Number(item.qty) > 0)
+          .map(item => ({
+            id: String(item.id),
+            nombre: String(item.nombre).slice(0, 120),
+            precio: Math.max(0, Number(item.precio) || 0),
+            qty: Math.min(999, Math.max(1, Math.floor(Number(item.qty) || 1)))
+          }));
+      } catch {
+        return [];
+      }
+    }
+
     document.getElementById("aliasDisplay").textContent = CONFIG.ALIAS_TRANSFERENCIA;
     document.getElementById("titularDisplay").textContent = CONFIG.TITULAR_CUENTA;
 
-    function normalizeImagePath(rawPath) {
-      const clean = rawPath.trim();
-      if (!clean) return "";
-      if (clean.startsWith("http")) return clean;
-      return "img/" + clean;
-    }
-
     function parseCSV(text) {
       const lines = text.trim().split(/\r?\n/);
+      if (lines.length < 2) return [];
       const headers = lines[0].split(",").map(h => h.trim().toLowerCase());
-      return lines.slice(1).map(line => {
+      return lines.slice(1).map((line, idx) => {
         const values = line.match(/(".*?"|[^",\s]+)(?=\s*,|\s*$)/g) || line.split(",");
         const obj = {};
         headers.forEach((h, i) => {
           let val = (values[i] || "").replace(/^"|"$/g, "").trim();
           obj[h] = val;
         });
-        obj.precio = Number(obj.precio) || 0;
-        obj.stock = Number(obj.stock) || 0;
+        obj.id = String(obj.id || idx + 1);
+        obj.precio = Math.max(0, Number(obj.precio) || 0);
+        obj.stock = Math.max(0, Math.floor(Number(obj.stock) || 0));
 
-        // Soporta múltiples imágenes separadas por coma o barra vertical (|)
-        const rawImgs = (obj.imagen || obj.imagenes || "").split(/[,|]/);
-        obj.imagenes = rawImgs.map(normalizeImagePath).filter(Boolean);
+        const rawImgs = String(obj.imagen || obj.imagenes || "").split(/[,|]/);
+        obj.imagenes = rawImgs.map(sanitizeImageUrl).filter(Boolean);
         return obj;
       }).filter(p => p.nombre);
     }
@@ -557,7 +606,13 @@
         return;
       }
       try {
-        const res = await fetch(`${CONFIG.SHEET_CSV_URL}&t=${Date.now()}`);
+        const safeUrl = new URL(CONFIG.SHEET_CSV_URL);
+        if (safeUrl.protocol !== "https:") {
+          throw new Error("URL no segura");
+        }
+        safeUrl.searchParams.set("t", String(Date.now()));
+        const res = await fetch(safeUrl.toString());
+        if (!res.ok) throw new Error("Respuesta inválida");
         const csvText = await res.text();
         allProducts = parseCSV(csvText);
         initStore();
@@ -582,7 +637,7 @@
       document.getElementById("searchInput").value = "";
       document.getElementById("imageModal").classList.remove("open");
       document.getElementById("cartModal").classList.remove("open");
-      renderCategories();
+renderCategories();
       renderProducts();
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
@@ -591,8 +646,8 @@
       const categories = ["Todos", ...new Set(allProducts.map(p => p.categoria).filter(Boolean))];
       const bar = document.getElementById("categoryBar");
       bar.innerHTML = categories.map(cat => `
-        <button class="cat-btn ${cat === selectedCategory ? 'active' : ''}" onclick="selectCategory('${cat.replace(/'/g, "\\'")}')">
-          ${cat}
+        <button class="cat-btn ${cat === selectedCategory ? 'active' : ''}" onclick="selectCategory('${escapeJsAttr(cat)}')">
+          ${escapeHtml(cat)}
         </button>
       `).join("");
     }
@@ -627,6 +682,278 @@
 
       grid.innerHTML = filtered.map(p => {
         const outOfStock = p.stock <= 0;
-        const photos = (p.imagenes && p.imagenes.length > 0)
-          ? p.imagenes
-          : ["https://via.placeholder.com/400?text=Mundo+Resina"];
+        const photos = (p.imagenes && p.imagenes.length > 0) ? p.imagenes : [FALLBACK_IMG];
+        const coverImg = escapeHtml(photos[0]);
+        const dose = Math.min(p.stock || 1, selectedDoses[p.id] || 1);
+        const safeId = escapeJsAttr(p.id);
+
+        return `
+          <div class="card">
+            <div class="card-img-wrap" onclick="openImageModal('${safeId}')">
+              ${p.categoria ? `<span class="badge-cat">${escapeHtml(p.categoria)}</span>` : ""}
+              ${photos.length > 1 ? `<span class="badge-multi">📷 ${photos.length}</span>` : ""}
+              ${!outOfStock ? `<span class="badge-zoom">🔍 Ampliar</span>` : ""}
+              ${outOfStock ? `<div class="badge-out">AGOTADO</div>` : ""}
+              <img src="${coverImg}" alt="${escapeHtml(p.nombre)}" loading="lazy" />
+            </div>
+            <div class="card-body">
+              <div class="card-title">${escapeHtml(p.nombre)}</div>
+              <div class="card-desc">${escapeHtml(p.descripcion || "")}</div>
+              <div class="card-price">$${p.precio.toLocaleString("es-AR")}</div>
+              <div class="card-actions">
+                <div class="dose-picker">
+                  <span class="dose-label">Cantidad:</span>
+                  <div class="qty-controls">
+                    <button type="button" class="qty-btn" ${outOfStock || dose <= 1 ? "disabled" : ""} onclick="changeCardDose('${safeId}', -1)">-</button>
+                    <span class="qty-val">${outOfStock ? 0 : dose}</span>
+                    <button type="button" class="qty-btn" ${outOfStock || dose >= p.stock ? "disabled" : ""} onclick="changeCardDose('${safeId}', 1)">+</button>
+                  </div>
+                </div>
+                <button type="button" class="btn-add" ${outOfStock ? "disabled" : ""} onclick="addToCart('${safeId}', ${dose})">
+                  ${outOfStock ? "Sin stock" : `+ Agregar (${dose})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    const imageModal = document.getElementById("imageModal");
+    const lightboxImgBox = document.getElementById("lightboxImgBox");
+    let touchStartX = 0;
+
+    function openImageModal(id) {
+      const product = allProducts.find(p => String(p.id) === String(id));
+      if (!product) return;
+      activeZoomProduct = product;
+      activePhotoIndex = 0;
+      zoomQty = Math.min(product.stock || 1, selectedDoses[product.id] || 1);
+
+      const photos = (product.imagenes && product.imagenes.length > 0) ? product.imagenes : [FALLBACK_IMG];
+
+      document.getElementById("zoomTitle").textContent = product.nombre;
+      document.getElementById("zoomCat").textContent = product.categoria ? `Categoría: ${product.categoria}` : "";
+      document.getElementById("zoomDesc").textContent = product.descripcion || "";
+      document.getElementById("zoomPrice").textContent = `$${product.precio.toLocaleString("es-AR")}`;
+
+      const prevBtn = document.getElementById("prevPhotoBtn");
+      const nextBtn = document.getElementById("nextPhotoBtn");
+      const hasMultiple = photos.length > 1;
+      prevBtn.classList.toggle("visible", hasMultiple);
+      nextBtn.classList.toggle("visible", hasMultiple);
+
+      renderGalleryFrame(photos);
+
+      const addBox = document.getElementById("zoomAddControls");
+      if (product.stock <= 0) {
+        addBox.innerHTML = `<button type="button" class="btn-add" disabled>Producto agotado</button>`;
+      } else {
+        addBox.innerHTML = `
+          <div class="qty-controls">
+            <button type="button" class="qty-btn" id="zoomMinusBtn">-</button>
+            <span class="qty-val" id="zoomQtyVal">${zoomQty}</span>
+            <button type="button" class="qty-btn" id="zoomPlusBtn">+</button>
+          </div>
+          <button type="button" class="btn-add" id="zoomAddBtn">+ Agregar (${zoomQty}) al pedido</button>
+        `;
+        document.getElementById("zoomMinusBtn").onclick = () => updateZoomQty(-1);
+        document.getElementById("zoomPlusBtn").onclick = () => updateZoomQty(1);
+        document.getElementById("zoomAddBtn").onclick = () => {
+          addToCart(product.id, zoomQty);
+          imageModal.classList.remove("open");
+        };
+      }
+
+      imageModal.classList.add("open");
+    }
+
+    function renderGalleryFrame(photos) {
+      const imgEl = document.getElementById("zoomImg");
+      imgEl.src = photos[activePhotoIndex];
+      imgEl.alt = `${activeZoomProduct.nombre} - ángulo ${activePhotoIndex + 1}`;
+
+      const thumbsEl = document.getElementById("thumbsRow");
+      if (photos.length <= 1) {
+        thumbsEl.innerHTML = "";
+        thumbsEl.style.display = "none";
+        return;
+      }
+
+      thumbsEl.style.display = "flex";
+      thumbsEl.innerHTML = photos.map((src, idx) => `
+        <div class="thumb-item ${idx === activePhotoIndex ? 'active' : ''}" onclick="setPhotoIndex(${idx})">
+          <img src="${escapeHtml(src)}" alt="Vista ${idx + 1}" />
+        </div>
+      `).join("");
+    }
+
+    function setPhotoIndex(idx) {
+      if (!activeZoomProduct) return;
+      const photos = (activeZoomProduct.imagenes && activeZoomProduct.imagenes.length > 0)
+        ? activeZoomProduct.imagenes
+        : [FALLBACK_IMG];
+      activePhotoIndex = (idx + photos.length) % photos.length;
+      renderGalleryFrame(photos);
+    }
+
+    document.getElementById("prevPhotoBtn").onclick = (e) => {
+      e.stopPropagation();
+      setPhotoIndex(activePhotoIndex - 1);
+    };
+    document.getElementById("nextPhotoBtn").onclick = (e) => {
+      e.stopPropagation();
+      setPhotoIndex(activePhotoIndex + 1);
+    };
+
+    lightboxImgBox.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 1) {
+        touchStartX = e.touches[0].clientX;
+      }
+    }, { passive: true });
+
+    lightboxImgBox.addEventListener("touchend", (e) => {
+      if (!activeZoomProduct || (activeZoomProduct.imagenes || []).length <= 1) return;
+      const touchEndX = e.changedTouches[0].clientX;
+      const deltaX = touchEndX - touchStartX;
+      const swipeThreshold = 45;
+      if (deltaX < -swipeThreshold) {
+        setPhotoIndex(activePhotoIndex + 1);
+      } else if (deltaX > swipeThreshold) {
+        setPhotoIndex(activePhotoIndex - 1);
+      }
+    }, { passive: true });
+
+    function updateZoomQty(delta) {
+      if (!activeZoomProduct) return;
+      zoomQty = Math.min(activeZoomProduct.stock, Math.max(1, zoomQty + delta));
+      document.getElementById("zoomQtyVal").textContent = zoomQty;
+      document.getElementById("zoomAddBtn").textContent = `+ Agregar (${zoomQty}) al pedido`;
+    }
+
+    document.getElementById("closeImageBtn").onclick = () => imageModal.classList.remove("open");
+    imageModal.onclick = (e) => { if (e.target === imageModal) imageModal.classList.remove("open"); };
+
+    function addToCart(id, qtyToAdd = 1) {
+      const product = allProducts.find(p => String(p.id) === String(id));
+      if (!product || product.stock <= 0) return;
+      const qty = Math.max(1, Math.floor(Number(qtyToAdd) || 1));
+
+      const existing = cart.find(item => String(item.id) === String(id));
+      if (existing) {
+        const nextTotal = Math.min(product.stock, existing.qty + qty);
+        if (nextTotal === existing.qty) {
+          alert(`Ya tenés el máximo disponible (${product.stock}) de este producto en el pedido.`);
+          return;
+        }
+        existing.qty = nextTotal;
+      } else {
+        cart.push({
+          id: String(product.id),
+          nombre: String(product.nombre),
+          precio: Number(product.precio) || 0,
+          qty: Math.min(product.stock, qty)
+        });
+      }
+      saveCart();
+    }
+
+    function changeQty(id, delta) {
+      const index = cart.findIndex(item => String(item.id) === String(id));
+      if (index === -1) return;
+      const product = allProducts.find(p => String(p.id) === String(id));
+      const newQty = cart[index].qty + delta;
+      if (newQty <= 0) {
+        cart.splice(index, 1);
+      } else if (!product || newQty <= product.stock) {
+        cart[index].qty = newQty;
+      }
+      saveCart();
+    }
+
+    function saveCart() {
+      localStorage.setItem("mundo_resina_cart", JSON.stringify(cart));
+      updateCartUI();
+    }
+
+    function updateCartUI() {
+      const totalCount = cart.reduce((acc, item) => acc + item.qty, 0);
+      const totalAmount = cart.reduce((acc, item) => acc + (item.precio * item.qty), 0);
+      document.getElementById("cartCount").textContent = totalCount;
+      document.getElementById("cartTotal").textContent = `$${totalAmount.toLocaleString("es-AR")}`;
+
+      const container = document.getElementById("cartItemsContainer");
+      const checkout = document.getElementById("checkoutSection");
+
+      if (cart.length === 0) {
+        container.innerHTML = "<p style='color:var(--muted); text-align:center; padding:1.5rem 0;'>Tu carrito está vacío.</p>";
+        checkout.style.display = "none";
+        return;
+      }
+
+      checkout.style.display = "block";
+      container.innerHTML = cart.map(item => `
+        <div class="cart-item">
+          <div>
+            <div style="font-weight:600;">${escapeHtml(item.nombre)}</div>
+            <div style="font-size:0.85rem; color:var(--muted);">$${item.precio.toLocaleString("es-AR")} c/u</div>
+          </div>
+          <div class="qty-controls">
+            <button type="button" class="qty-btn" onclick="changeQty('${escapeJsAttr(item.id)}', -1)">-</button>
+            <span class="qty-val">${item.qty}</span>
+            <button type="button" class="qty-btn" onclick="changeQty('${escapeJsAttr(item.id)}', 1)">+</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    document.getElementById("searchInput").addEventListener("input", (e) => {
+      searchQuery = e.target.value.toLowerCase().trim();
+      renderProducts();
+    });
+
+    const cartModal = document.getElementById("cartModal");
+    document.getElementById("openCartBtn").onclick = () => cartModal.classList.add("open");
+    document.getElementById("closeCartBtn").onclick = () => cartModal.classList.remove("open");
+    cartModal.onclick = (e) => { if (e.target === cartModal) cartModal.classList.remove("open"); };
+
+    document.getElementById("copyAliasBtn").onclick = () => {
+      navigator.clipboard.writeText(CONFIG.ALIAS_TRANSFERENCIA);
+      const btn = document.getElementById("copyAliasBtn");
+      btn.textContent = "✅ ¡Alias copiado!";
+      setTimeout(() => btn.textContent = "📋 Copiar Alias", 2000);
+    };
+
+    document.getElementById("sendOrderBtn").onclick = () => {
+      const name = document.getElementById("buyerName").value.trim();
+      const note = document.getElementById("buyerNote").value.trim();
+      if (!name) {
+        alert("Por favor ingresá tu nombre para saber de quién es el pedido.");
+        return;
+      }
+
+      const cleanPhone = sanitizePhone(CONFIG.WHATSAPP_NUMERO);
+      if (!cleanPhone || cleanPhone.length < 8) {
+        alert("Configurá un número de WhatsApp válido en CONFIG antes de enviar pedidos.");
+        return;
+      }
+
+      const totalAmount = cart.reduce((acc, item) => acc + (item.precio * item.qty), 0);
+      const itemsText = cart.map(i => `• ${i.qty}x ${i.nombre} ($${(i.precio * i.qty).toLocaleString("es-AR")})`).join("\n");
+
+      const message = `¡Hola! Hice un pedido en *Mundo Resina* ✨\n\n` +
+        `*Cliente:* ${name}\n` +
+        (note ? `*Curso/Nota:* ${note}\n` : "") +
+        `\n*Detalle del pedido:*\n${itemsText}\n\n` +
+        `*Total:* $${totalAmount.toLocaleString("es-AR")}\n\n` +
+        `Ya copié el alias (*${CONFIG.ALIAS_TRANSFERENCIA}*). ¡Te adjunto el comprobante de transferencia!`;
+
+      const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+      window.open(url, "_blank", "noopener,noreferrer");
+    };
+
+    loadProducts();
+  </script>
+</body>
+</html>
+    
